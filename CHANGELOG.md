@@ -24,6 +24,22 @@ contain incompatible changes.
     that object's parameters, instead of as one `arguments` string parameter.
     V4 keeps decoding arguments once, as its reference encoder does.
 
+## 0.3.0 - 2026-12-18
+
+### Changed
+
+- Upgraded the `tokenizers` dependency from `0.23.2` to `1.0.0` (breaking
+  dependency upgrade for Rust callers passing `tokenizers::Tokenizer` to
+  `PromptTokenizer::new` or `StreamProcessor::with_tokenizer`).
+- Removed `hf-hub` (`tokenizers` `http` feature) and `onig` from the Rust
+  library crates by enabling `tokenizers` `features = ["regex"]` in the
+  workspace and scoping `features = ["http"]` to `deepseek-recipe-python`.
+- `PromptTokenizer` now rebuilds its plain-text tokenizer via canonical JSON
+  (`tokenizers::to_json` -> empty `added_tokens` -> `tokenizers::from_json`) so
+  added tokens remain stripped when encoding plain-text regions.
+- `StreamDecoder` caches added-token IDs on construction for O(1) per-token
+  lookup during streaming decode.
+
 ## 0.2.3 - 2026-11-30
 
 ### Fixed

@@ -12,7 +12,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.2.3"
+version = "0.3.0"
 edition = "2024"
 readme = "README.md"
 license = "MIT"
@@ -24,11 +24,11 @@ async-stream = "0.3.6"
 axum = "0.8.7"
 base64 = "0.22.1"
 data-url = "0.3.2"
-deepseek-recipe = { package = "sgl-deepseek-recipe", version = "0.2.3", path = "deepseek-recipe" }
-deepseek-recipe-core = { package = "sgl-deepseek-recipe-core", version = "0.2.3", path = "deepseek-recipe-core" }
-deepseek-recipe-encoding = { package = "sgl-deepseek-recipe-encoding", version = "0.2.3", path = "deepseek-recipe-encoding" }
-deepseek-recipe-image = { version = "0.2.0", path = "deepseek-recipe-image" }
-deepseek-recipe-macros = { package = "sgl-deepseek-recipe-macros", version = "0.2.3", path = "deepseek-recipe-macros" }
+deepseek-recipe = { package = "sgl-deepseek-recipe", version = "0.3.0", path = "deepseek-recipe" }
+deepseek-recipe-core = { package = "sgl-deepseek-recipe-core", version = "0.3.0", path = "deepseek-recipe-core" }
+deepseek-recipe-encoding = { package = "sgl-deepseek-recipe-encoding", version = "0.3.0", path = "deepseek-recipe-encoding" }
+deepseek-recipe-image = { version = "0.3.0", path = "deepseek-recipe-image" }
+deepseek-recipe-macros = { package = "sgl-deepseek-recipe-macros", version = "0.3.0", path = "deepseek-recipe-macros" }
 futures = "0.3.31"
 image = { version = "0.25.0", default-features = false, features = [
     "gif",
@@ -57,7 +57,7 @@ serde_json = { version = "1.0.145", features = ["preserve_order"] }
 strum_macros = "0.28.0"
 syn = { version = "2.0.117", features = ["full", "extra-traits"] }
 thiserror = "2.0.17"
-tokenizers = { version = "0.23.2", features = ["http"] }
+tokenizers = { version = "1.0.0", features = ["regex"] }
 tokio = { version = "1.48.0", features = ["macros", "rt-multi-thread"] }
 tokio-stream = "0.1.17"
 tracing = "0.1.41"
