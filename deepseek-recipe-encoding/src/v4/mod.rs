@@ -3,6 +3,9 @@
 use std::sync::Arc;
 
 use aho_corasick::AhoCorasick;
+use indexmap::IndexMap;
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::value::RawValue;
 
 use deepseek_recipe_core::conversation::Conversation;
 use deepseek_recipe_core::messages::{InputMessage, ToolCall};
@@ -45,10 +48,83 @@ impl PromptFragment for AssistantContent<'_> {
     }
 }
 
+type ToolArguments = IndexMap<String, ToolArgument>;
+
+/// Keep large integer tokens out of serde_json::Value, which rounds them
+/// to f64. Strings and floats still use the encoder's usual JSON formatter.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum ToolArgument {
+    Integer(Box<RawValue>),
+    Scalar(serde_json::Value),
+    Array(Vec<Self>),
+    Object(ToolArguments),
+}
+
+impl<'de> Deserialize<'de> for ToolArgument {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        Self::parse(<&RawValue>::deserialize(de)?, 1)
+    }
+}
+
+impl ToolArgument {
+    fn parse<E: de::Error>(raw: &RawValue, depth: usize) -> Result<Self, E> {
+        let text = raw.get();
+        match text.as_bytes()[0] {
+            // RawValue skips over containers without counting their depth.
+            // Retain serde_json's usual limit, including the outer object.
+            b'[' | b'{' if depth >= 127 => Err(E::custom("recursion limit exceeded")),
+            b'[' | b'{' => raw
+                .deserialize_any(ArgumentContainer(depth + 1))
+                .map_err(E::custom),
+            // The shortest overflows are 20 bytes, counting the minus sign.
+            b'-' | b'0'..=b'9' if text.len() >= 20 && !text.contains(['.', 'e', 'E']) => {
+                Ok(Self::Integer(raw.to_owned()))
+            }
+            _ => serde_json::Value::deserialize(raw)
+                .map(Self::Scalar)
+                .map_err(E::custom),
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Scalar(serde_json::Value::String(s)) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+struct ArgumentContainer(usize);
+
+impl<'de> Visitor<'de> for ArgumentContainer {
+    type Value = ToolArgument;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON array or object")
+    }
+
+    fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Self::Value, S::Error> {
+        let mut items = Vec::new();
+        while let Some(raw) = seq.next_element::<&RawValue>()? {
+            items.push(ToolArgument::parse(raw, self.0)?);
+        }
+        Ok(ToolArgument::Array(items))
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        let mut values = ToolArguments::new();
+        while let Some((key, raw)) = map.next_entry::<String, &RawValue>()? {
+            values.insert(key, ToolArgument::parse(raw, self.0)?);
+        }
+        Ok(ToolArgument::Object(values))
+    }
+}
+
 /// Parse tool call arguments into the object whose entries become DSML
 /// parameters. Arguments that are not a JSON object become one `arguments`
 /// string parameter holding the original text.
-fn parse_tool_call_arguments(tool_call: &ToolCall) -> serde_json::Map<String, serde_json::Value> {
+fn parse_tool_call_arguments(tool_call: &ToolCall) -> ToolArguments {
     serde_json::from_str(&tool_call.arguments)
         .unwrap_or_else(|err| raw_tool_call_arguments(tool_call, err))
 }
@@ -56,9 +132,7 @@ fn parse_tool_call_arguments(tool_call: &ToolCall) -> serde_json::Map<String, se
 /// Parse tool call arguments as [`parse_tool_call_arguments`] does, also
 /// accepting a JSON string that holds a JSON object, as the V4.1 reference
 /// encoder decodes double-encoded arguments.
-fn parse_tool_call_arguments_lenient(
-    tool_call: &ToolCall,
-) -> serde_json::Map<String, serde_json::Value> {
+fn parse_tool_call_arguments_lenient(tool_call: &ToolCall) -> ToolArguments {
     serde_json::from_str(&tool_call.arguments).unwrap_or_else(|err| {
         serde_json::from_str::<String>(&tool_call.arguments)
             .ok()
@@ -67,12 +141,12 @@ fn parse_tool_call_arguments_lenient(
     })
 }
 
-fn raw_tool_call_arguments(
-    tool_call: &ToolCall,
-    err: serde_json::Error,
-) -> serde_json::Map<String, serde_json::Value> {
+fn raw_tool_call_arguments(tool_call: &ToolCall, err: serde_json::Error) -> ToolArguments {
     tracing::warn!(?err, "invalid tool call arguments");
-    serde_json::Map::from_iter([("arguments".to_owned(), tool_call.arguments.clone().into())])
+    ToolArguments::from_iter([(
+        "arguments".to_owned(),
+        ToolArgument::Scalar(tool_call.arguments.clone().into()),
+    )])
 }
 
 /// Return the tool definition object that a tool prompt lists.
@@ -584,6 +658,36 @@ mod tests {
         assert!(render(&conversation(&not_an_object)).contains(&format!(
             "<｜DSML｜ parameter name=\"arguments\" string=\"true\">{not_an_object}</｜DSML｜ parameter>"
         )));
+    }
+
+    #[test]
+    fn tool_arguments_preserve_large_integers() {
+        let huge = "9".repeat(310);
+        for id in ["18446744073709551616", "18446744073709551617"] {
+            let object = format!(
+                r#"{{"id":0,"n":-9223372036854775809,"id":{id},"data":{{"x":[{huge},1e-5,"\u96ea\n"]}}}}"#
+            );
+            let conversation = |arguments: &str| Conversation {
+                messages: vec![user("a"), call_message(None, tool_call("1", arguments))],
+                thinking_mode: false,
+                ..Conversation::default()
+            };
+            let parameters = |space: &str, float: &str| {
+                format!(
+                    "<｜DSML｜{space}parameter name=\"id\" string=\"false\">{id}</｜DSML｜{space}parameter>\n\
+                     <｜DSML｜{space}parameter name=\"n\" string=\"false\">-9223372036854775809</｜DSML｜{space}parameter>\n\
+                     <｜DSML｜{space}parameter name=\"data\" string=\"false\">{{\"x\": [{huge}, {float}, \"雪\\n\"]}}</｜DSML｜{space}parameter>"
+                )
+            };
+            let single = conversation(&object);
+            assert!(render_v4(&single).contains(&parameters("", "0.00001")));
+            let prompt = render(&single);
+            assert!(prompt.contains(&parameters(" ", "1e-05")));
+            assert_eq!(
+                render(&conversation(&serde_json::to_string(&object).unwrap())),
+                prompt
+            );
+        }
     }
 
     #[test]
